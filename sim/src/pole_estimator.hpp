@@ -83,6 +83,9 @@ struct pole_estimator_config
   double range_sigma_m{ 0.1 };
   double bearing_sigma_rad{ 4.0 / 960.0 }; // about 4 pixels
   double initial_velocity_sigma_mps{ 5.0 };
+  // An IMU acceleration older than this is stale: the IMU stopped, the
+  // filter carries on with the maneuver noise.
+  double imu_max_age_s{ 0.5 };
   // Chi-square gates at 99.9 % for 1, 2 and 3 dof.
   double gate_1d{ 10.83 };
   double gate_2d{ 13.82 };
@@ -104,6 +107,7 @@ class pole_estimator
   bool initialized_{ false };
   double t_{ 0 };
   std::optional<vec3> accel_{};
+  double accel_t_{ 0 };
 
   void
   propagate (double dt)
@@ -111,8 +115,9 @@ class pole_estimator
     const Eigen::Matrix3d I = Eigen::Matrix3d::Identity ();
     matrix6 F = matrix6::Identity ();
     F.topRightCorner<3, 3> () = I * dt;
-    const double sigma = accel_ ? config_.imu_accel_sigma_mps2
-                                : config_.maneuver_accel_sigma_mps2;
+    const bool imu = accel_ && t_ + dt - accel_t_ <= config_.imu_max_age_s;
+    const double sigma = imu ? config_.imu_accel_sigma_mps2
+                             : config_.maneuver_accel_sigma_mps2;
     // Continuous white noise acceleration.
     const double q = sigma * sigma;
     const double dt2 = dt * dt;
@@ -120,7 +125,7 @@ class pole_estimator
     matrix6 Q;
     Q << I * (q * dt3 / 3), I * (q * dt2 / 2), I * (q * dt2 / 2), I * (q * dt);
     vector6 u = vector6::Zero ();
-    if (accel_)
+    if (imu)
       {
         u << *accel_ * (dt2 / 2), *accel_ * dt;
       }
@@ -206,11 +211,13 @@ public:
       }
   }
 
-  // Acceleration in the local frame, used from now until the next sample.
+  // Acceleration in the local frame, used from now (time ()) until the next
+  // sample, or until it is imu_max_age_s old.
   void
   set_acceleration (const vec3 &accel)
   {
     accel_ = accel;
+    accel_t_ = t_;
   }
 
   // The update functions return false if the measurement was gated out.

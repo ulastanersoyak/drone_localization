@@ -98,3 +98,39 @@ TEST (pole, estimator)
   on_anchor.reset ();
   ASSERT_TRUE (!on_anchor.initialized ()) << "reset forgets the state";
 }
+
+TEST (pole, imu)
+{
+  const vec3 anchor{ 24.0, 0.0, 3.0 };
+
+  // The acceleration is integrated while the IMU delivers.
+  pole_estimator estimator{ {}, anchor };
+  estimator.initialize (0.0, { 0.0, 0.0, 8.0 }, 1.0);
+  for (int i = 1; i <= 50; ++i)
+    {
+      estimator.set_acceleration ({ 1.0, 0.0, 0.0 });
+      estimator.advance_to (i * 0.02);
+    }
+  ASSERT_NEAR (estimator.velocity ()[0], 1.0, 1e-9) << "velocity from the imu";
+  ASSERT_NEAR (estimator.position ()[0], 0.5, 1e-9) << "position from the imu";
+
+  // When the IMU stops, its last sample is not integrated for ever.
+  estimator.advance_to (11.0);
+  ASSERT_NEAR (estimator.velocity ()[0], 1.0, 1e-9) << "stale acceleration ignored";
+}
+
+TEST (pole, gps)
+{
+  const vec3 anchor{ 24.0, 0.0, 3.0 };
+  pole_estimator estimator{ {}, anchor };
+  estimator.initialize (0.0, { 0.0, 0.0, 8.0 }, 5.0);
+  for (int i = 1; i <= 10; ++i)
+    {
+      estimator.advance_to (i * 1.0);
+      ASSERT_TRUE (estimator.add_gps ({ 2.0, 0.0, 8.0 }, 1.0, 1.7)) << "fix accepted";
+      ASSERT_TRUE (estimator.add_gps_velocity (0.0, 0.0, 0.3)) << "velocity accepted";
+    }
+  ASSERT_NEAR (estimator.position ()[0], 2.0, 0.3) << "pulled to the fixes";
+  ASSERT_TRUE (estimator.sigma_position (0) < 1.0) << "more certain than one fix";
+  ASSERT_TRUE (!estimator.add_gps ({ 60.0, 0.0, 8.0 }, 1.0, 1.7)) << "gps outlier rejected";
+}
