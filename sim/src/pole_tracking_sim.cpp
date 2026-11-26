@@ -27,7 +27,8 @@
 // in view. Detections arrive late because YOLO takes time. All measurements go
 // through a buffer and are fused in the order of their timestamps, a fixed
 // time behind the simulation, so each is applied at the moment it was
-// measured.
+// measured. The callbacks run one at a time on rclcpp's single threaded
+// executor, so the estimator needs no locks.
 //
 // The drone is flown by localization_core's airsim/autopilot.py (a figure
 // eight over /cmd_vel; it waits for the first detection too), started by
@@ -38,10 +39,10 @@
 // <name>`); sim/run_pole.sh turns --name value into name:=value.
 
 #include "pole_estimator.hpp"
+#include "imu_errors.hpp"
 #include "ros_sim.hpp"
 
 #include "kalman/measurements.hpp"
-#include "utility/queue.hpp"
 
 #include <drone_localization/pole_tracking_sim_parameters.hpp>
 
@@ -57,49 +58,24 @@
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
 
 #include <algorithm>
-#include <chrono>
-#include <csignal>
 #include <iomanip>
 #include <iostream>
 #include <map>
-#include <mutex>
 #include <numbers>
 #include <optional>
 #include <random>
 #include <string>
-#include <thread>
 #include <variant>
 
 namespace
 {
-volatile std::sig_atomic_t stop_requested = 0;
-
-void
-handle_signal (int /*signal*/)
-{
-  stop_requested = 1;
-}
-
-template <typename... Ts> struct overloaded : Ts...
-{
-  using Ts::operator()...;
-};
-
 constexpr double pi = std::numbers::pi;
 constexpr double deg = pi / 180;
 // AirSim's gravity (msr::airlib::EarthUtils, SimpleFlight).
 constexpr double world_gravity = 9.8;
 const std::string camera_frame = "pole_camera";
 
-Eigen::Quaterniond
-from_rotation_vector (const vec3 &r)
-{
-  const double angle = r.norm ();
-  return angle < 1e-12 ? Eigen::Quaterniond::Identity ()
-                       : Eigen::Quaterniond (Eigen::AngleAxisd (angle, r / angle));
-}
-
-// ---- events from the ROS callback thread ----------------------------------
+// ---- measurements, fused in time order ---------------------------------------
 
 struct imu_event
 {
@@ -124,20 +100,6 @@ struct detection_event
 
 using measurement = std::variant<imu_event, navsat_event, range_event, detection_event>;
 
-struct timed_measurement
-{
-  double t;
-  measurement value;
-};
-
-struct truth_sample
-{
-  double t;
-  vec3 position; // enu
-};
-
-using inbound = std::variant<timed_measurement, truth_sample>;
-
 // ---- the node ---------------------------------------------------------------
 
 using parameters = pole_tracking_sim_parameters::Params;
@@ -152,25 +114,22 @@ class pole_tracking_sim
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr ray_uwb_pub_{};
   rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr gps_pub_{};
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions_{};
-  std::thread spin_thread_{};
 
-  // ROS callback thread state, behind ros_mutex_.
-  std::mutex ros_mutex_{};
   std::optional<rclcpp::Time> t0_{};
-  vec3 velocity_enu_{ vec3::Zero () };
+  vec3 velocity_enu_{ vec3::Zero () }; // the latest true velocity
   std::int64_t last_gps_stamp_{ -1 };
   std::optional<pole_camera> camera_{}; // intrinsics and the rest pose
 
-  queue<inbound> inbox_{};
   std::multimap<double, measurement> buffer_{};
   GeographicLib::LocalCartesian frame_;
   std::optional<pole_estimator> estimator_{}; // once the pole's place is known
   vec3 anchor_{ vec3::Zero () };
-  std::mt19937 rng_;
+  // One generator per noise source, so that turning a sensor off leaves the
+  // others' noise as it was and runs stay comparable.
+  std::mt19937 uwb_rng_;
+  std::mt19937 gps_rng_;
   std::normal_distribution<double> noise_{ 0.0, 1.0 };
-  vec3 accel_bias_{};
-  vec3 orientation_error_{ vec3::Zero () };
-  double last_imu_t_{ -1 };
+  ros_sim::imu_errors imu_errors_;
 
   double command_yaw_{ 0 };
   double command_pitch_{ 0 };
@@ -207,12 +166,11 @@ public:
         opt_ (pole_tracking_sim_parameters::ParamListener (node).get_params ()),
         frames_ (*node),
         frame_ (opt_.origin_latitude, opt_.origin_longitude, opt_.origin_altitude),
-        rng_ (static_cast<unsigned> (opt_.seed))
+        uwb_rng_ (static_cast<unsigned> (opt_.seed)),
+        gps_rng_ (static_cast<unsigned> (opt_.seed + 1)),
+        imu_errors_ (opt_.accel_bias, opt_.tilt_error * deg, opt_.heading_error * deg,
+                     opt_.orientation_error_tau, static_cast<unsigned> (opt_.seed + 2))
   {
-    for (auto &b : accel_bias_)
-      {
-        b = opt_.accel_bias * noise_ (rng_);
-      }
   }
 
   void
@@ -246,57 +204,18 @@ public:
         subscriptions_.push_back (node_->create_subscription<sensor_msgs::msg::NavSatFix> (
             prefix + "gps/gps", 10, [this] (const sensor_msgs::msg::NavSatFix &m) { on_gps (m); }));
       }
-    spin_thread_ = std::thread ([this] { rclcpp::spin (node_); });
-  }
-
-  void
-  run ()
-  {
     std::cout << "waiting for AirSim's ROS 2 node and the pole camera\n"
               << "sensors: uwb, camera" << (!opt_.no_imu ? ", imu" : "")
               << (!opt_.no_gps ? ", gps" : "") << std::endl;
-    while (stop_requested == 0)
-      {
-        auto event = inbox_.pop_for (std::chrono::milliseconds (200));
-        if (!event)
-          {
-            continue;
-          }
-        if (!estimator_ && !place_pole ())
-          {
-            continue; // the camera's pose and intrinsics are not there yet
-          }
-        std::visit (overloaded{
-                        [this] (timed_measurement &m) { receive (m); },
-                        [this] (const truth_sample &s) { on_truth (s); },
-                    },
-                    *event);
-        process_buffer ();
-
-        if (sim_t_ - last_print_t_ >= 1.0)
-          {
-            last_print_t_ = sim_t_;
-            print_status ();
-          }
-        if (opt_.duration > 0 && start_t_ && sim_t_ - *start_t_ >= opt_.duration)
-          {
-            break;
-          }
-      }
-    rclcpp::shutdown ();
-    if (spin_thread_.joinable ())
-      spin_thread_.join ();
-    print_summary ();
   }
 
 private:
-  // -- ROS callbacks (spin thread): only convert and enqueue ----------------
+  // -- ROS callbacks ------------------------------------------------------
 
   // Seconds since the first message (AirSim stamps run on its own clock).
   double
   sim_time (const rclcpp::Time &stamp)
   {
-    std::lock_guard lock (ros_mutex_);
     if (!t0_)
       t0_ = stamp;
     return (stamp - *t0_).seconds ();
@@ -310,10 +229,9 @@ private:
   }
 
   // The stamp of a time on the simulation's clock.
-  rclcpp::Time
-  stamp_of (double t)
+  [[nodiscard]] rclcpp::Time
+  stamp_of (double t) const
   {
-    std::lock_guard lock (ros_mutex_);
     return *t0_ + rclcpp::Duration::from_seconds (t);
   }
 
@@ -335,7 +253,7 @@ private:
     sample.orientation = q;
     const auto &a = msg.linear_acceleration;
     sample.specific_force = { a.x, a.y, a.z };
-    inbox_.push (timed_measurement{ t, imu_event{ sample } });
+    receive (t, imu_event{ sample });
   }
 
   void
@@ -346,13 +264,7 @@ private:
     if (stamp.nanoseconds () == last_gps_stamp_)
       return;
     last_gps_stamp_ = stamp.nanoseconds ();
-    vec3 v;
-    {
-      std::lock_guard lock (ros_mutex_);
-      v = velocity_enu_;
-    }
-    inbox_.push (timed_measurement{ sim_time (stamp),
-                                    navsat_event{ msg.latitude, msg.longitude, msg.altitude, v } });
+    receive (sim_time (stamp), navsat_event{ msg.latitude, msg.longitude, msg.altitude, velocity_enu_ });
   }
 
   // From yolo_ros or synthetic_detect.py, stamped with the frame's time: the
@@ -366,9 +278,8 @@ private:
       {
         return;
       }
-    inbox_.push (timed_measurement{
-        sim_time (rclcpp::Time (msg.header.stamp)),
-        detection_event{ best->bbox.center.position.x, best->bbox.center.position.y, best->score } });
+    receive (sim_time (rclcpp::Time (msg.header.stamp)),
+             detection_event{ best->bbox.center.position.x, best->bbox.center.position.y, best->score });
   }
 
   void
@@ -386,19 +297,18 @@ private:
     const Eigen::Isometry3d pose = *odom * body;
     vec3 v;
     tf2::fromMsg (msg.twist.twist.linear, v);
-    const double t = sim_time (rclcpp::Time (msg.header.stamp));
-    {
-      std::lock_guard lock (ros_mutex_);
-      velocity_enu_ = odom->rotation () * v;
-    }
-    inbox_.push (truth_sample{ t, pose.translation () });
+    velocity_enu_ = odom->rotation () * v;
+    if (ready ())
+      {
+        on_truth (sim_time (rclcpp::Time (msg.header.stamp)), pose.translation ());
+        process_buffer ();
+      }
   }
 
   // AirSim's pinhole: fx = fy, the principal point in the middle.
   void
   on_camera_info (const sensor_msgs::msg::CameraInfo &msg)
   {
-    std::lock_guard lock (ros_mutex_);
     if (!camera_)
       {
         camera_ = pole_camera{};
@@ -423,18 +333,22 @@ private:
     frames_.add (transform);
   }
 
-  // -- main thread -----------------------------------------------------
+  // -- fusion ----------------------------------------------------------
 
-  // Once AirSim has told where the camera is and how it sees: the UWB anchor
-  // sits at the camera, and the mount starts from the rest pose.
+  // Whether the pole is placed: once AirSim has told where the camera is and
+  // how it sees. Measurements before that are dropped.
+  bool
+  ready ()
+  {
+    return estimator_ || place_pole ();
+  }
+
+  // The UWB anchor sits at the camera, and the mount starts from the rest
+  // pose.
   bool
   place_pole ()
   {
-    std::optional<pole_camera> camera;
-    {
-      std::lock_guard lock (ros_mutex_);
-      camera = camera_;
-    }
+    const auto &camera = camera_;
     const auto pose = camera ? frames_.fixed (camera_frame) : std::nullopt;
     if (!pose)
       {
@@ -465,7 +379,6 @@ private:
       {
         return std::nullopt;
       }
-    std::lock_guard lock (ros_mutex_);
     pole_camera c = *camera_;
     c.pose = *pose;
     return c;
@@ -519,41 +432,60 @@ private:
     camera_pub_->publish (command);
   }
 
+  // A measurement taken at time t, into the buffer.
   void
-  receive (timed_measurement &m)
+  receive (double t, measurement m)
   {
-    if (std::holds_alternative<detection_event> (m.value) && m.t < sim_t_ - opt_.latency)
+    if (!ready ())
+      {
+        return;
+      }
+    const bool detection = std::holds_alternative<detection_event> (m);
+    if (detection && t < sim_t_ - opt_.latency)
       {
         ++detections_late_;
         return;
       }
-    detected_ = detected_ || std::holds_alternative<detection_event> (m.value);
-    buffer_.emplace (m.t, std::move (m.value));
+    detected_ = detected_ || detection;
+    buffer_.emplace (t, std::move (m));
+    process_buffer ();
   }
 
+  // The truth moves the simulation on: the UWB radio, the camera mount, the
+  // status line and the end of the run.
   void
-  on_truth (const truth_sample &s)
+  on_truth (double t, const vec3 &position)
   {
-    sim_t_ = std::max (sim_t_, s.t);
+    sim_t_ = std::max (sim_t_, t);
 
     // The flight (the run proper) starts with the first detection, or at
     // once without wait_for_detector; the autopilot waits the same way.
     if (!start_t_ && (detected_ || !opt_.wait_for_detector))
       {
-        start_t_ = s.t;
-        std::cout << "flight starts at t=" << std::fixed << std::setprecision (1) << s.t
+        start_t_ = t;
+        std::cout << "flight starts at t=" << std::fixed << std::setprecision (1) << t
                   << " s" << std::endl;
       }
 
     // The UWB radio: the true distance plus noise, at 20 Hz.
-    if (s.t - last_range_t_ >= 0.05)
+    if (t - last_range_t_ >= 0.05)
       {
-        last_range_t_ = s.t;
-        const double range = (s.position - anchor_).norm () + (opt_.uwb_noise * noise_ (rng_));
-        buffer_.emplace (s.t, range_event{ range });
+        last_range_t_ = t;
+        const double range = (position - anchor_).norm () + (opt_.uwb_noise * noise_ (uwb_rng_));
+        buffer_.emplace (t, range_event{ range });
       }
 
     steer ();
+
+    if (sim_t_ - last_print_t_ >= 1.0)
+      {
+        last_print_t_ = sim_t_;
+        print_status ();
+      }
+    if (opt_.duration > 0 && start_t_ && sim_t_ - *start_t_ >= opt_.duration)
+      {
+        rclcpp::shutdown ();
+      }
   }
 
   void
@@ -581,28 +513,9 @@ private:
   }
 
   void
-  handle (double t, const imu_event &e)
+  handle (double /*t*/, const imu_event &e)
   {
-    estimator_->set_acceleration (with_imu_errors (t, e.sample).acceleration_enu (world_gravity));
-  }
-
-  [[nodiscard]] imu_sample
-  with_imu_errors (double t, imu_sample sample)
-  {
-    const vec3 sigma{ opt_.tilt_error * deg, opt_.tilt_error * deg, opt_.heading_error * deg };
-    const double phi
-        = last_imu_t_ < 0 ? 0 : std::exp (-(t - last_imu_t_) / opt_.orientation_error_tau);
-    last_imu_t_ = t;
-    for (int i = 0; i < 3; ++i)
-      {
-        orientation_error_[i] = (phi * orientation_error_[i])
-                                + (sigma[i] * std::sqrt (1 - phi * phi) * noise_ (rng_));
-      }
-    sample.specific_force += accel_bias_;
-    // The orientation maps sensor to local, so the local frame error goes on
-    // the left.
-    sample.orientation = from_rotation_vector (orientation_error_) * sample.orientation;
-    return sample;
+    estimator_->set_acceleration (imu_errors_.apply (e.sample).acceleration_enu (world_gravity));
   }
 
   void
@@ -610,8 +523,8 @@ private:
   {
     vec3 fix;
     frame_.Forward (e.lat, e.lon, e.alt, fix.x (), fix.y (), fix.z ());
-    fix += vec3{ opt_.gps_noise * noise_ (rng_), opt_.gps_noise * noise_ (rng_),
-                 opt_.gps_vfactor * opt_.gps_noise * noise_ (rng_) };
+    fix += vec3{ opt_.gps_noise * noise_ (gps_rng_), opt_.gps_noise * noise_ (gps_rng_),
+                 opt_.gps_vfactor * opt_.gps_noise * noise_ (gps_rng_) };
     ++gps_fixes_;
     if (flying_at (t))
       {
@@ -629,8 +542,8 @@ private:
         ++gps_rejected_;
         return;
       }
-    (void)estimator_->add_gps_velocity (e.velocity.x () + (opt_.speed_noise * noise_ (rng_)),
-                                        e.velocity.y () + (opt_.speed_noise * noise_ (rng_)),
+    (void)estimator_->add_gps_velocity (e.velocity.x () + (opt_.speed_noise * noise_ (gps_rng_)),
+                                        e.velocity.y () + (opt_.speed_noise * noise_ (gps_rng_)),
                                         0.3);
   }
 
@@ -741,6 +654,7 @@ private:
                                      / static_cast<double> (frames_scored_);
   }
 
+public:
   void
   print_summary () const
   {
@@ -764,14 +678,14 @@ private:
 int
 main (int argc, char *argv[])
 {
-  rclcpp::init (argc, argv, rclcpp::InitOptions (), rclcpp::SignalHandlerOptions::None);
-  std::signal (SIGINT, handle_signal);
-  std::signal (SIGTERM, handle_signal);
+  rclcpp::init (argc, argv);
   try
     {
-      pole_tracking_sim sim (rclcpp::Node::make_shared ("pole_tracking_sim"));
+      const auto node = rclcpp::Node::make_shared ("pole_tracking_sim");
+      pole_tracking_sim sim (node);
       sim.start ();
-      sim.run ();
+      rclcpp::spin (node); // until Ctrl-C or `duration`
+      sim.print_summary ();
     }
   catch (const std::exception &e)
     {
