@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Generates a labelled image set from simulated flights in Cosys-AirSim and
-# trains the drone detector (ultralytics YOLO). The labels come from the true
-# pose, so nothing is labelled by hand. Needs sim/detector/setup.sh first (the
+# trains the drone detector (ultralytics YOLO). The labels are AirSim's own
+# 2D boxes of the drone, so nothing is labelled by hand. Needs sim/detector/setup.sh first (the
 # YOLO environment) and localization_core/airsim/setup.sh (the simulator).
 #
 #   sim/detector/train.sh [epochs]        -> build-sim/drone-airsim.pt

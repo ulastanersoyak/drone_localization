@@ -103,7 +103,7 @@ LOCSIM_ROS_SETUP=$root/build-ros/colcon/install/setup.bash \
 if [[ -d $bag ]]; then
   # evo reads the TF from the recording with ROS's tf2_py.
   distrobox enter "$box" -- bash -c ". /opt/ros/jazzy/setup.bash && exec '$core/airsim/.venv/bin/python' \
-    '$core/airsim/evaluate.py' '$bag' 'fused (UWB + camera + IMU + GPS)=/pole/fused' \
+    '$core/airsim/evaluate.py' '$bag' 'fused estimate=/pole/fused' \
     'camera ray + UWB only=/pole/ray_uwb' 'raw GPS=/pole/gps'" || true
 fi
 exit "$status"
