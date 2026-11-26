@@ -91,14 +91,15 @@ airsim/setup.sh</code></pre>
 <div class="note">The weights are tied to how the drone looks in this simulator. After changing the drone model, the maps or the camera, run <code>train.sh</code> again.</div>
 
 <h2>5. run the tracking</h2>
-<pre><code>sim/run_pole.sh                                  # the open field, Unreal window
-sim/run_pole.sh --no-gui --duration 120          # no window
+<pre><code>sim/run_pole.sh                                  # the open field, Unreal and pole camera windows
+sim/run_pole.sh --no-gui --duration 120          # no windows
 sim/run_pole.sh --scenario antwerp --rain 0.6    # among Antwerp's buildings, in rain
 sim/run_pole.sh --detector synthetic             # no YOLO: the true position projected, with noise
 sim/run_pole.sh --no-gps --no-imu                # camera and uwb only
 sim/run_pole.sh --rviz                           # with rviz2</code></pre>
-<p><code>run_pole.sh</code> builds yolo_ros and <code>pole_tracking_sim</code> in the box (<code>sim/build.sh</code>), starts Unreal, then one ROS 2 launch file: AirSim's ROS 2 node (which renders and turns the pole camera), the autopilot (localization_core's <code>airsim/autopilot.py</code>), the detector, <code>pole_tracking_sim</code> and a recorder. The drone waits on the ground until the detector's first detection, then flies. Every second the program prints the current error; at the end the recording is scored against AirSim's true pose with <a href="https://github.com/MichaelGrupp/evo">evo</a>.</p>
-<p>With <code>--rviz</code>, rviz2 opens <code>sim/rviz/pole.rviz</code>: the fused estimate (green arrow, along the estimated velocity), the camera ray at the UWB distance (orange), the noisy GPS fix (yellow), the true <code>drone</code> frame, and the camera image with YOLO's boxes. Each run is kept in <code>build-ros/runs/</code>; plot one with evo:</p>
+<p><code>run_pole.sh</code> builds yolo_ros and <code>pole_tracking_sim</code> in the box (<code>sim/build.sh</code>), starts Unreal, then one ROS 2 launch file: AirSim's ROS 2 node (which renders and turns the pole camera), the autopilot (localization_core's <code>airsim/autopilot.py</code>), the detector, <code>pole_tracking_sim</code> and a recorder. The drone waits on the ground until the detector's first detection, then flies.</p>
+<p>Two windows open. The Unreal window looks over the whole scene (the pole and the flight) from a fixed point south of it; the arrow keys and W A S D move that view. The "pole camera" window (<code>sim/detector/pole_view.py</code>) shows what the pole camera sees: the detector's box around the drone with its confidence, a magnified view of the drone in the top right corner, and the fused estimate's error against the truth. The window works with both detectors. Every second the program prints the current error; at the end the recording is scored against AirSim's true pose with <a href="https://github.com/MichaelGrupp/evo">evo</a>.</p>
+<p>With <code>--rviz</code>, rviz2 opens <code>sim/rviz/pole.rviz</code>: the fused estimate (green arrow, along the estimated velocity), the camera ray at the UWB distance (orange), the noisy GPS fix (yellow), the true <code>drone</code> frame, and the same annotated camera image (<code>/pole/camera/annotated</code>). Each run is kept in <code>build-ros/runs/</code>; plot one with evo:</p>
 <pre><code>distrobox enter ros2 -- bash -c '. /opt/ros/jazzy/setup.bash &amp;&amp; external/localization_core/airsim/.venv/bin/evo_traj \
     bag2 build-ros/runs/&lt;run&gt; /pole/fused --ref /tf:enu.drone --plot'</code></pre>
 <h3>things to try</h3>

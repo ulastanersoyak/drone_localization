@@ -34,6 +34,7 @@ from yolo_msgs.msg import Detection, DetectionArray
 
 CAMERA_FRAME = "pole_camera"
 TOPIC = "/airsim_node/drone/pole_Scene/"
+DRONE_WIDTH, DRONE_HEIGHT = 0.6, 0.2  # m, AirSim's quadrotor
 
 
 def spin_quietly(node):
@@ -99,6 +100,9 @@ def main():
         det = Detection()
         det.class_id, det.class_name, det.score = 0, "drone", 0.9
         det.bbox.center.position.x, det.bbox.center.position.y = u, v
+        # The box AirSim's quadrotor would fill, for the pole camera window
+        # (pole_tracking_sim uses the centre only).
+        det.bbox.size.x, det.bbox.size.y = c["f"] * DRONE_WIDTH / x, c["f"] * DRONE_HEIGHT / x
         out.detections.append(det)
         pending.append((time.time() + args.delay, out))
         return True

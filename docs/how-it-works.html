@@ -89,7 +89,7 @@ footer{margin-top:60px;color:var(--muted);font-size:13px;border-top:1px solid va
 <h2>the detector</h2>
 <ul>
 <li><b>Training data without labelling.</b> <code>make_dataset.py</code> saves frames from simulated flights in AirSim, in several places and weathers. For each frame it takes AirSim's own 2D box of the drone (the box Unreal computes from the drone's model, with the simulation paused so box and image match), which gives a YOLO label for free.</li>
-<li><b>Live.</b> <a href="https://github.com/mgonzs13/yolo_ros">yolo_ros</a> runs our weights on the pole camera. It always takes the newest frame, so a slow model drops frames instead of falling behind, and publishes the boxes with the frame's timestamp on <code>/pole/detections</code>; its debug node draws them on the image.</li>
+<li><b>Live.</b> <a href="https://github.com/mgonzs13/yolo_ros">yolo_ros</a> runs our weights on the pole camera. It always takes the newest frame, so a slow model drops frames instead of falling behind, and publishes the boxes with the frame's timestamp on <code>/pole/detections</code>; <code>sim/detector/pole_view.py</code> draws them, with their confidence, on the frame they were found in (the "pole camera" window).</li>
 <li><b>Synthetic.</b> For runs without YOLO, <code>synthetic_detect.py</code> projects the true position into the camera with noise, misses and a delay: the fusion alone, with a detector that is right up to its pixel noise.</li>
 </ul>
 

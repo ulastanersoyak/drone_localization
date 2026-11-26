@@ -6,11 +6,10 @@ through localization_core's airsim/run.sh.
 
     ros2 launch pole_tracking.launch.py settings:=.../pole_field.json \\
         [detector:=yolo|synthetic|none] [weights:=build-sim/drone-airsim.pt]
-        [params:="duration:=60 no_gps:=true"] [rviz:=true] [record:=DIR] [rain:=0.5 ...]
+        [params:="duration:=60 no_gps:=true"] [view:=false] [rviz:=true] [record:=DIR] [rain:=0.5 ...]
 
     detector  yolo: yolo_ros (external/yolo_ros, built into build-ros/colcon)
-              with our weights, plus its debug node (/pole/dbg_image, the
-              boxes drawn on the camera image); synthetic:
+              with our weights; synthetic:
               sim/detector/synthetic_detect.py (the true position
               projected, with noise); none: no detector (sim/detector/train.sh records
               images instead)
@@ -20,6 +19,10 @@ through localization_core's airsim/run.sh.
               node takes its own. The autopilot flies 8 m loops and, like
               pole_tracking_sim, waits for the first detection unless
               wait_for_detector:=false
+    view      true (default): the "pole camera" window
+              (sim/detector/pole_view.py: the camera image with the detector's
+              boxes and confidences, also on /pole/camera/annotated); false:
+              the topic only
     rviz      true: rviz2 with sim/rviz/pole.rviz
     record    a rosbag2 directory: the truth (TF), the estimates and the
               detections, for localization_core airsim/evaluate.py
@@ -69,7 +72,6 @@ def yolo(weights, imgsz):
         Node(executable="yolo_node", name="yolo", **common,
              parameters=[{"model": weights, "device": "cuda:0", "threshold": 0.25,
                           "imgsz_width": imgsz, "imgsz_height": height}]),
-        Node(executable="debug_node", name="yolo_debug", **common),
     ]
 
 
@@ -86,6 +88,12 @@ def programs(context):
             name="synthetic_detect", output="log"))
     elif detector != "none":
         raise RuntimeError(f"unknown detector {detector} (yolo, synthetic, none)")
+    if detector != "none":
+        # The system Python: its OpenCV has a window (Qt), the YOLO venv's has not.
+        actions.append(ExecuteProcess(
+            cmd=["/usr/bin/python3", os.path.join(DETECTOR, "pole_view.py"), "--detector", detector,
+                 *([] if arg("view") == "true" else ["--no-window"])],
+            name="pole_view", output="log"))
 
     # The enu frame's origin: AirSim's OriginGeopoint (its GPS reference).
     o = json.load(open(arg("settings")))["OriginGeopoint"]
@@ -116,6 +124,7 @@ def generate_launch_description():
         DeclareLaunchArgument("imgsz", default_value="1280", description="YOLO input width"),
         DeclareLaunchArgument("params", default_value="", description="pole_tracking_sim parameters, NAME:=VALUE ..."),
         DeclareLaunchArgument("record", default_value="", description="rosbag2 directory to record into"),
+        DeclareLaunchArgument("view", default_value="true", description="true: the pole camera window"),
         DeclareLaunchArgument("rviz", default_value="false", description="true: open rviz2"),
         OpaqueFunction(function=autopilot_params),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(AIRSIM, "launch", "airsim.launch.py")),

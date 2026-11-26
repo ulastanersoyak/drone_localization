@@ -12,8 +12,9 @@
 #              with weights trained on AirSim images (sim/detector/train.sh)
 #   synthetic  sim/detector/synthetic_detect.py: the true position projected
 #              into the camera, with noise and misses (no YOLO needed)
+#   --no-gui   neither the Unreal window nor the pole camera window
 #   --rviz     rviz2 with sim/rviz/pole.rviz (the estimates, the true drone
-#              frame, the camera image with YOLO's boxes)
+#              frame, the camera image with the detector's boxes)
 #   weather    --rain I --snow I --fog I --dust I --leaves I (0..1), --wind SPEED[@FROM_DEG]
 #   options    ROS parameters written --name value: pole_tracking_sim's
 #              (--duration S, --no-gps, --no-imu, --uwb-noise M, ...; the
@@ -23,7 +24,11 @@
 # The simulator side is localization_core/airsim (run airsim/setup.sh once);
 # ROS 2 and the detector run in the "ros2" distrobox, started by
 # sim/launch/pole_tracking.launch.py. AirSim's ROS node publishes the pole
-# camera (/airsim_node/drone/pole_Scene/image) and turns it.
+# camera (/airsim_node/drone/pole_Scene/image) and turns it. The Unreal
+# window looks over the whole scene from a fixed point (the pole settings'
+# CameraDirector; the arrow keys and W A S D move it), and the "pole camera"
+# window (sim/detector/pole_view.py) shows what the pole camera sees, with
+# the detector's boxes and confidences.
 # The drone is flown by localization_core's airsim/autopilot.py.
 #
 # Each run is recorded into build-ros/runs/pole-<scenario>-<time> (rosbag2:
@@ -53,7 +58,7 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --scenario) scenario=$2; shift 2 ;;
     --detector) detector=$2; shift 2 ;;
-    --no-gui|--headless) engine_args+=(--offscreen); shift ;;
+    --no-gui|--headless) engine_args+=(--offscreen); launch_args+=(view:=false); shift ;;
     --rviz) launch_args+=(rviz:=true); shift ;;
     --rain|--snow|--fog|--dust|--leaves|--wind) engine_args+=("$1" "$2"); shift 2 ;;
     *) args+=("$1"); shift ;;
@@ -78,6 +83,10 @@ fi
 "$root/sim/build.sh"
 
 to_ros_params ${args[@]+"${args[@]}"}
+# ros2 launch rejects an empty NAME:= value, so params:= only with options.
+if [[ ${#ros_params[@]} -gt 0 ]]; then
+  launch_args+=("params:=${ros_params[*]}")
+fi
 bag=$root/build-ros/runs/pole-$scenario-$detector-$(date +%Y%m%d-%H%M%S)
 mkdir -p "$(dirname "$bag")"
 
@@ -89,7 +98,7 @@ LOCSIM_ROS_SETUP=$root/build-ros/colcon/install/setup.bash \
   "$core/airsim/run.sh" --map "$map" --settings "$settings" ${engine_args[@]+"${engine_args[@]}"} \
   --launch "$root/sim/launch/pole_tracking.launch.py" "settings:=$settings" "detector:=$detector" \
   "weights:=$weights" "imgsz:=${DETECTOR_IMGSZ:-1280}" "record:=$bag" \
-  "params:=${ros_params[*]+${ros_params[*]}}" ${launch_args[@]+"${launch_args[@]}"} || status=$?
+  ${launch_args[@]+"${launch_args[@]}"} || status=$?
 
 if [[ -d $bag ]]; then
   # evo reads the TF from the recording with ROS's tf2_py.

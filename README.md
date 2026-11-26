@@ -101,9 +101,13 @@ every second, and a recorder. the run is recorded into
 localization_core's `airsim/evaluate.py` (evo): the fused estimate
 (`/pole/fused`), the camera ray at the uwb distance (`/pole/ray_uwb`) and
 the raw gps (`/pole/gps`) against the true pose. the detector logs to the
-ros log (`~/.ros/log/latest/`). `--rviz` shows the estimates (arrows along
-the estimated velocity), the true `drone` frame and the camera image with
-yolo's boxes (`/pole/dbg_image`). `DETECTOR_IMGSZ` sets the yolo input width
+ros log (`~/.ros/log/latest/`). the unreal window looks over the whole
+scene (the pole, the flight) from a fixed point; the arrow keys and w a s d
+move it. a second window, "pole camera" (`sim/detector/pole_view.py`), shows
+what the pole camera sees, with the detector's box and confidence around the
+drone, a magnified view of it and the fused error; `--no-gui` turns both
+off. `--rviz` shows the estimates (arrows along the estimated velocity), the
+true `drone` frame and the same camera image (`/pole/camera/annotated`). `DETECTOR_IMGSZ` sets the yolo input width
 (default 1280). the options are ros 2 parameters (`--uwb-noise 0.2` becomes
 `uwb_noise:=0.2`): `pole_tracking_sim`'s, defined in
 `sim/src/pole_tracking_sim_parameters.yaml` with
