@@ -5,6 +5,7 @@
 # built against NumPy 1.x: hence yolo_ros's pins (numpy<2) and an OpenCV
 # that still supports them.
 set -euo pipefail
+case ${1:-} in -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;; esac  # --help: the comment above
 root=$(cd "$(dirname "$0")/../.." && pwd)
 sudo apt-get install -y -q python3-venv python3-pip
 python3 -m venv --system-site-packages "$root/build-sim/yolo-venv"

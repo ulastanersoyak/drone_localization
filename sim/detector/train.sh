@@ -19,6 +19,7 @@
 #                         at imgsz 1280 (the default 8 filled a 16 GB machine)
 #   LOCSIM_REUSE_DATA=1   train on the existing dataset, skip the flights
 set -euo pipefail
+case ${1:-} in -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;; esac  # --help: the comment above
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 core=${LOCALIZATION_CORE_DIR:-$root/external/localization_core}
