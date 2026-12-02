@@ -93,6 +93,7 @@ sim/run_pole.sh --no-gps --no-imu                 # camera and uwb only
 sim/run_pole.sh --rviz                            # watch it in rviz2 (sim/rviz/pole.rviz)
 sim/run_pole.sh --scenario antwerp --free-roam    # you fly (w a s d in unreal), the pole tracks you
 sim/run_pole.sh --scenario antwerp --los-draw --detector synthetic   # draw the uwb line of sight in unreal
+sim/run_pole.sh --scenario antwerp --uwb-rays     # draw the uwb signal paths (reflections) in unreal
 ```
 
 `run_pole.sh` builds yolo_ros into `build-ros/colcon` and `pole_tracking_sim`
@@ -143,6 +144,22 @@ descend, q / e turn, `--speed m` sets the speed (3 m/s). the view chases the
 drone (a copy of the pole settings with airsim's `SpringArmChase` view, in
 `build-ros/settings/`). the pole camera follows you and `pole_tracking_sim`
 estimates where you are, as in a normal run. it runs until ctrl-c.
+
+### uwb signal paths
+
+`--uwb-rays` puts cosys-airsim's uwb sensor on the drone (the tag; a copy
+of the settings from `sim/edit_settings.py`) and a uwb beacon is on the
+pole (the anchor; localization_core's `airsim/maps/build_maps.py`). twice a
+second the sensor casts 5000 rays all around, bounces them off the
+buildings and the ground (up to 5 times, 200 m), and the paths that reach
+the anchor are drawn in the unreal window: green direct, yellow after one
+reflection, red after more. cosys's sensor is simple: every surface
+reflects alike, nothing passes through or bends around corners, and the
+signal strength it reports means nothing; the paths show where the signal
+can bounce. localization_core's `airsim/patches/0006` and `0007` make it
+work (finding the beacon, drawing, the ros node). the rays slow the
+simulation a little (about half the usual truth rate), the tracking keeps
+up.
 
 ### uwb line of sight
 

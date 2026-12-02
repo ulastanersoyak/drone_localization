@@ -4,7 +4,8 @@
 # detections, IMU and GPS, against it over ROS 2.
 #
 #   sim/run_pole.sh [--scenario field|antwerp] [--detector yolo|synthetic]
-#                   [--free-roam [--speed M]] [--los-draw] [--no-gui] [--rviz]
+#                   [--free-roam [--speed M]] [--los-draw] [--uwb-rays]
+#                   [--no-gui] [--rviz]
 #                   [weather] [options]
 #
 #   field      (default) open ground
@@ -23,6 +24,10 @@
 #              pole_tracking_sim estimates where it is. The view chases the
 #              drone. Runs until Ctrl-C unless --duration is given.
 #   --speed M  free roam's flying speed, m/s (3)
+#   --uwb-rays Cosys-AirSim's UWB sensor on the drone: rays from the drone
+#              bounce off the buildings, and the paths that reach the UWB
+#              anchor on the pole are drawn in the Unreal window, green direct,
+#              yellow after one reflection, red after more (sim/edit_settings.py)
 #   --los-draw draw the UWB line of sight in the Unreal window
 #              (sim/rf/uwb_los.py): the line pole -> drone, green when clear
 #              and red when a building blocks it, and a trail of dots, coloured
@@ -68,6 +73,7 @@ box=${LOCSIM_ROS_BOX:-ros2}
 scenario=field
 detector=yolo
 free_roam=false
+uwb_rays=false
 mode=()
 engine_args=()
 launch_args=()
@@ -82,6 +88,7 @@ while [[ $# -gt 0 ]]; do
     --free-roam) free_roam=true; shift ;;
     --speed) engine_args+=(--speed "$2"); shift 2 ;;
     --los-draw) launch_args+=(los_draw:=true); shift ;;
+    --uwb-rays) uwb_rays=true; shift ;;
     --rain|--snow|--fog|--dust|--leaves|--wind) engine_args+=("$1" "$2"); shift 2 ;;
     *) args+=("$1"); shift ;;
   esac
@@ -98,20 +105,22 @@ if [[ ${launch_args[*]-} == *los_draw:=true* && $detector == yolo ]]; then
     "for drones; --detector synthetic is not affected" >&2
 fi
 
+# Free roam and the UWB rays run on a copy of the settings with their changes.
+edits=()
 if $free_roam; then
   # Unreal's keyboard flying: run.sh's "drone" mode turns it on, and the
   # --map and --settings that come after it keep it on.
   mode=(drone)
   launch_args+=(autopilot:=false)
-  # The pole settings' fixed view moves with W A S D too; free roam uses a
-  # copy whose view chases the drone instead.
-  roam_settings=$root/build-ros/settings/pole_${scenario}_free_roam.json
-  mkdir -p "$(dirname "$roam_settings")"
-  python3 -c 'import json, sys
-s = json.load(open(sys.argv[1]))
-s["ViewMode"] = "SpringArmChase"
-json.dump(s, open(sys.argv[2], "w"), indent=2)' "$settings" "$roam_settings"
-  settings=$roam_settings
+  # The pole settings' fixed view moves with W A S D too: chase the drone.
+  edits+=(--chase-view)
+fi
+$uwb_rays && edits+=(--uwb-rays)
+if [[ ${#edits[@]} -gt 0 ]]; then
+  edited=$root/build-ros/settings/pole_${scenario}$(printf '_%s' "${edits[@]#--}").json
+  mkdir -p "$(dirname "$edited")"
+  python3 "$root/sim/edit_settings.py" "$settings" "$edited" "${edits[@]}"
+  settings=$edited
 fi
 
 weights=$root/build-sim/drone-airsim.pt
