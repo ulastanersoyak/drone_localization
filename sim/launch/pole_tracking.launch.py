@@ -1,12 +1,14 @@
 """pole_tracking_sim against Cosys-AirSim: the simulator's ROS side
 (localization_core airsim/launch/airsim.launch.py: AirSim's node, which also
 publishes the pole camera and turns it, and its autopilot, which flies the
-figure eight), a drone detector and pole_tracking_sim. Unreal must be running; sim/run_pole.sh starts both
+figure eight), a drone detector, the UWB line of sight (sim/rf/uwb_los.py)
+and pole_tracking_sim. Unreal must be running; sim/run_pole.sh starts both
 through localization_core's airsim/run.sh.
 
     ros2 launch pole_tracking.launch.py settings:=.../pole_field.json \\
         [detector:=yolo|synthetic|none] [weights:=build-sim/drone-airsim.pt]
         [params:="duration:=60 no_gps:=true"] [view:=false] [rviz:=true] [record:=DIR] [rain:=0.5 ...]
+        [autopilot:=false] [los_draw:=true]
 
     detector  yolo: yolo_ros (external/yolo_ros, built into build-ros/colcon)
               with our weights; synthetic:
@@ -24,6 +26,12 @@ through localization_core's airsim/run.sh.
               boxes and confidences, also on /pole/camera/annotated); false:
               the topic only
     rviz      true: rviz2 with sim/rviz/pole.rviz
+    autopilot true (default): the autopilot flies the figure eight; false:
+              nobody does, you fly (free roam: Unreal's -DroneKeyboard,
+              which run_pole.sh --free-roam turns on, or airsim/keyboard.sh)
+    los_draw  true: sim/rf/uwb_los.py draws the line of sight in the Unreal
+              world (it may show in the pole camera's images too); false
+              (default): it only publishes /pole/uwb_los
     record    a rosbag2 directory: the truth (TF), the estimates and the
               detections, for localization_core airsim/evaluate.py
 
@@ -56,7 +64,7 @@ DETECTOR = os.path.join(ROOT, "sim", "detector")
 PARAMETERS = os.path.join(ROOT, "sim", "src", "pole_tracking_sim_parameters.yaml")
 RVIZ = os.path.join(ROOT, "sim", "rviz", "pole.rviz")
 CAMERA_IMAGE = "/airsim_node/drone/pole_Scene/image"
-TOPICS = ["/pole/fused", "/pole/ray_uwb", "/pole/gps", "/pole/detections"]
+TOPICS = ["/pole/fused", "/pole/ray_uwb", "/pole/gps", "/pole/detections", "/pole/uwb_los"]
 # yolo_ros's nodes in the YOLO environment (torch, ultralytics, the host's
 # NVIDIA driver): sim/detector/env.sh, then its Python runs the node script.
 YOLO_ENV = f"bash -c '. {DETECTOR}/env.sh && exec python \"$0\" \"$@\"'"
@@ -95,6 +103,16 @@ def programs(context):
                  *([] if arg("view") == "true" else ["--no-window"])],
             name="pole_view", output="log"))
 
+    # Whether a building stands between the UWB anchor and the drone, asked of
+    # Unreal through AirSim's API: its Python is airsim/.venv's (cosysairsim).
+    # Not while recording training images (no detector): nothing may be drawn
+    # into them.
+    if detector != "none":
+        actions.append(ExecuteProcess(
+            cmd=[os.path.join(AIRSIM, ".venv", "bin", "python"), os.path.join(ROOT, "sim", "rf", "uwb_los.py"),
+                 "--settings", arg("settings"), *([] if arg("los_draw") == "true" else ["--no-draw"])],
+            name="uwb_los", output="log"))
+
     # The enu frame's origin: AirSim's OriginGeopoint (its GPS reference).
     o = json.load(open(arg("settings")))["OriginGeopoint"]
     origin = {"origin_latitude": float(o["Latitude"]), "origin_longitude": float(o["Longitude"]),
@@ -126,11 +144,13 @@ def generate_launch_description():
         DeclareLaunchArgument("record", default_value="", description="rosbag2 directory to record into"),
         DeclareLaunchArgument("view", default_value="true", description="true: the pole camera window"),
         DeclareLaunchArgument("rviz", default_value="false", description="true: open rviz2"),
+        DeclareLaunchArgument("autopilot", default_value="true", description="false: you fly (free roam)"),
+        DeclareLaunchArgument("los_draw", default_value="false", description="true: draw the UWB line of sight"),
         OpaqueFunction(function=autopilot_params),
         IncludeLaunchDescription(PythonLaunchDescriptionSource(os.path.join(AIRSIM, "launch", "airsim.launch.py")),
                                  launch_arguments={"record": LaunchConfiguration("record"),
                                                    "record_topics": " ".join(TOPICS),
-                                                   "autopilot": "true",
+                                                   "autopilot": LaunchConfiguration("autopilot"),
                                                    "autopilot_params": LaunchConfiguration("autopilot_params"),
                                                    "rviz": LaunchConfiguration("rviz"),
                                                    "rviz_config": RVIZ}.items()),

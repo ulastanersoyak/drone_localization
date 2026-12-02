@@ -20,6 +20,7 @@ guides: [getting started](https://ulastanersoyak.github.io/drone_localization/ge
 |---|---|
 | `sim/src/pole_estimator.hpp` | the filter (header only, target `pole_estimator`) and the pole camera model |
 | `sim/src/pole_tracking_sim.cpp` | the ros 2 node: simulated uwb, detections → rays, pan-tilt steering; its parameters in `pole_tracking_sim_parameters.yaml` |
+| `sim/rf/uwb_los.py` | whether a building blocks the uwb anchor's line of sight to the drone, from unreal |
 | `sim/launch/pole_tracking.launch.py` | starts airsim's ros side, the autopilot, the detector, the program and the recorder |
 | `sim/rviz/pole.rviz` | the rviz2 view (`--rviz`) |
 | `sim/detector/` | yolo setup, dataset generation and training, the synthetic detector |
@@ -90,6 +91,8 @@ sim/run_pole.sh --detector synthetic              # no yolo: the true position p
 sim/run_pole.sh --rain 0.6 --fog 0.2              # airsim's weather
 sim/run_pole.sh --no-gps --no-imu                 # camera and uwb only
 sim/run_pole.sh --rviz                            # watch it in rviz2 (sim/rviz/pole.rviz)
+sim/run_pole.sh --scenario antwerp --free-roam    # you fly (w a s d in unreal), the pole tracks you
+sim/run_pole.sh --scenario antwerp --los-draw --detector synthetic   # draw the uwb line of sight in unreal
 ```
 
 `run_pole.sh` builds yolo_ros into `build-ros/colcon` and `pole_tracking_sim`
@@ -119,6 +122,8 @@ and the autopilot's (`--radius`, `--altitude`, `--altitude-swing`):
 | `--no-gps` | | don't use the gps |
 | `--no-imu` | | don't use the imu |
 | `--uwb-noise m` | 0.1 | uwb range noise |
+| `--uwb-nlos-bias m` | 0.5 | added to a uwb range when a building blocks the line of sight |
+| `--uwb-nlos-noise m` | 0.3 | random extra on a blocked range, never negative |
 | `--gps-noise m` | 1.5 | white gps position noise |
 | `--latency s` | 0.4 | fuse measurements this far behind the simulation |
 | `--duration s` | forever | stop after this much simulated flight time |
@@ -129,3 +134,27 @@ and the autopilot's (`--radius`, `--altitude`, `--altitude-swing`):
 | `--seed n` | 1 | noise seed |
 | `--fixed-camera` | | keep the pole camera in its rest pose instead of turning it towards the drone |
 | `--slew-rate deg` | 120 | pan-tilt speed limit, degrees per second |
+
+### free roam
+
+`--free-roam` switches the autopilot off and lets you fly the drone in the
+unreal window (click into it first): w a s d move, space / shift climb and
+descend, q / e turn, `--speed m` sets the speed (3 m/s). the view chases the
+drone (a copy of the pole settings with airsim's `SpringArmChase` view, in
+`build-ros/settings/`). the pole camera follows you and `pole_tracking_sim`
+estimates where you are, as in a normal run. it runs until ctrl-c.
+
+### uwb line of sight
+
+`sim/rf/uwb_los.py`, started by the launch file, asks unreal whether a
+building stands between the uwb anchor and the drone, 20 times a second:
+cosys-airsim's `simTestLineOfSightBetweenPoints` traces a straight line
+through the scene's collision geometry. it publishes the answer on
+`/pole/uwb_los` (recorded), and `pole_tracking_sim` makes a blocked range
+longer (`--uwb-nlos-bias`, `--uwb-nlos-noise`), as a real uwb range is when
+the signal had to go around the building. no radio physics yet: no
+reflections, no materials. `--los-draw` draws it in the unreal window: the
+line pole -> drone (green clear, red blocked) and a trail of dots,
+coloured the same, where the drone flew. the drawings show
+in the pole camera's images too, where yolo takes the dots for drones, so
+they are off by default; use `--los-draw` with `--detector synthetic`.

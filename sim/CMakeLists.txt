@@ -7,6 +7,7 @@ find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(generate_parameter_library REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_eigen REQUIRED)
@@ -31,6 +32,6 @@ target_include_directories(pole_tracking_sim PRIVATE ${GeographicLib_INCLUDE_DIR
 target_link_libraries(pole_tracking_sim PRIVATE pole_estimator localization_core_sim pole_tracking_sim_parameters
                       rclcpp::rclcpp tf2_ros::tf2_ros tf2_eigen::tf2_eigen
                       ${GeographicLib_LIBRARIES}
-                      ${sensor_msgs_TARGETS} ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS}
+                      ${sensor_msgs_TARGETS} ${nav_msgs_TARGETS} ${geometry_msgs_TARGETS} ${std_msgs_TARGETS}
                       ${airsim_interfaces_TARGETS}
                       ${yolo_msgs_TARGETS})

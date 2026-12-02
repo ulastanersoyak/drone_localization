@@ -51,6 +51,20 @@ pole_tracking_sim_parameters:
     read_only: true
     validation:
       gt_eq<>: [0.0]
+  uwb_nlos_bias:
+    type: double
+    default_value: 0.5
+    description: "added to a UWB range when a building blocks the line of sight (sim/rf/uwb_los.py), metres"
+    read_only: true
+    validation:
+      gt_eq<>: [0.0]
+  uwb_nlos_noise:
+    type: double
+    default_value: 0.3
+    description: "random extra on a blocked UWB range, never negative (sigma of a half normal), metres"
+    read_only: true
+    validation:
+      gt_eq<>: [0.0]
   fixed_camera:
     type: bool
     default_value: false

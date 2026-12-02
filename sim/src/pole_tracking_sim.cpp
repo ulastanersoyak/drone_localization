@@ -4,6 +4,8 @@
 //   /pole/detections (yolo_msgs/DetectionArray,     -> camera bearing
 //     yolo_ros or sim/detector/synthetic_detect.py)
 //   simulated UWB anchor on the pole, 20 Hz         -> range
+//   /pole/uwb_los (std_msgs/Bool,                   -> a blocked range is
+//     sim/rf/uwb_los.py)                               longer (uwb_nlos_*)
 //   /airsim_node/drone/imu/imu, .../gps/gps         -> optional, see no_imu,
 //                                                      no_gps
 //   /airsim_node/drone/odom_local                   -> the UWB simulation
@@ -56,8 +58,10 @@
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
+#include <std_msgs/msg/bool.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -147,11 +151,15 @@ class pole_tracking_sim
   bool detected_{ false };
 
   std::optional<double> latest_range_{};
+  // Whether a building stands between the anchor and the drone (sim/rf/uwb_los.py);
+  // clear until it says otherwise.
+  bool line_of_sight_{ true };
   std::size_t rejected_in_a_row_{ 0 };
   static constexpr std::size_t max_rejected_detections = 10;
 
   std::size_t ranges_{ 0 };
   std::size_t ranges_rejected_{ 0 };
+  std::size_t ranges_blocked_{ 0 };
   std::size_t detections_{ 0 };
   std::size_t detections_rejected_{ 0 };
   std::size_t detections_late_{ 0 };
@@ -186,6 +194,8 @@ public:
     const std::string camera = prefix + opt_.camera + "_Scene/";
     subscriptions_.push_back (node_->create_subscription<nav_msgs::msg::Odometry> (
         prefix + "odom_local", 100, [this] (const nav_msgs::msg::Odometry &m) { on_odom (m); }));
+    subscriptions_.push_back (node_->create_subscription<std_msgs::msg::Bool> (
+        "/pole/uwb_los", 10, [this] (const std_msgs::msg::Bool &m) { line_of_sight_ = m.data; }));
     subscriptions_.push_back (node_->create_subscription<yolo_msgs::msg::DetectionArray> (
         "/pole/detections", 50,
         [this] (const yolo_msgs::msg::DetectionArray &m) { on_detections (m); }));
@@ -467,11 +477,19 @@ private:
                   << " s" << std::endl;
       }
 
-    // The UWB radio: the true distance plus noise, at 20 Hz.
+    // The UWB radio: the true distance plus noise, at 20 Hz. With a building
+    // in the way the signal goes around it, so the range comes out longer:
+    // a fixed bias plus a random extra that is never negative.
     if (t - last_range_t_ >= 0.05)
       {
         last_range_t_ = t;
-        const double range = (position - anchor_).norm () + (opt_.uwb_noise * noise_ (uwb_rng_));
+        double range = (position - anchor_).norm () + (opt_.uwb_noise * noise_ (uwb_rng_));
+        if (!line_of_sight_)
+          {
+            range += opt_.uwb_nlos_bias + (opt_.uwb_nlos_noise * std::abs (noise_ (uwb_rng_)));
+            if (flying_at (t))
+              ++ranges_blocked_;
+          }
         buffer_.emplace (t, range_event{ range });
       }
 
@@ -665,7 +683,8 @@ public:
               << in_view_percent () << " % of the time\n  detections: " << detections_
               << " (rejected " << detections_rejected_ << ", too late " << detections_late_
               << ", resets " << resets_ << ", diverged " << diverged_
-              << "), uwb ranges: " << ranges_ << " (rejected " << ranges_rejected_ << ")";
+              << "), uwb ranges: " << ranges_ << " (rejected " << ranges_rejected_
+              << ", line of sight blocked " << ranges_blocked_ << ")";
     if (!opt_.no_gps)
       {
         std::cout << ", gps fixes: " << gps_fixes_ << " (rejected " << gps_rejected_ << ")";
